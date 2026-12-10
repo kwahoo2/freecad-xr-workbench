@@ -49,6 +49,7 @@ from pivy.coin import SbColor
 from pivy.coin import SoSeparator
 import ctypes
 import logging
+import time
 from enum import Enum
 
 try:
@@ -367,6 +368,11 @@ class XRwidget(QOpenGLWidget):
         self.interact_mode = InteractMode.TELEPORT
         self.frame_duration = 0
         self.render_duration = 0
+        # Frame pacing based on predictedDisplayTime / predictedDisplayPeriod
+        self.pacing_enabled = True
+        self.pacing_margin_ns = 2_000_000  # 2 ms safety margin
+        self.pacing_last_display_time = 0  # last predictedDisplayTime (ns)
+        self.pacing_skipped_frames = 0
 
         self.prepare_xr_instance()
         self.prepare_xr_system()
@@ -1706,6 +1712,29 @@ class XRwidget(QOpenGLWidget):
         xr.end_frame(self.session, frame_end_info)
         self.ctx.doneCurrent()
 
+    def apply_frame_pacing(self):
+        """Pace the frame loop using predictedDisplayTime/predictedDisplayPeriod.
+
+        Instead of letting QTimer(0) spin the event loop as fast as possible,
+        schedule the next update_render tick so that frames are submitted at
+        roughly the display refresh cadence reported by the OpenXR runtime.
+        """
+        if not self.pacing_enabled:
+            self.timer.setInterval(0)
+            return
+        period_ns = self.frame_state.predicted_display_period
+        if period_ns <= 0:
+            self.timer.setInterval(0)
+            return
+        self.pacing_last_display_time = \
+            self.frame_state.predicted_display_time
+        # Convert the predicted display period (ns) to a timer interval (ms),
+        # subtracting a small margin so we wake slightly before the next vsync.
+        interval_ms = (period_ns - self.pacing_margin_ns) / 1e6
+        if interval_ms < 0:
+            interval_ms = 0
+        self.timer.setInterval(int(interval_ms))
+
     def check_teleport_jump(self):
         # teleport implementation
         hand = self.secondary_con
@@ -2370,6 +2399,7 @@ class XRwidget(QOpenGLWidget):
                     self.update()
                 self.ctx.doneCurrent()
             self.end_xr_frame()
+            self.apply_frame_pacing()
 
     def paintGL(self):
         if (self.tpp_cam_enabled
