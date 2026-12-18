@@ -157,7 +157,10 @@ def select_object(transform, view, point_coords=None):
         # selecting them with a controller ray is almost impossible
         vec_dir = coin_to_doc_pnt(point_coords) - vec_start
     else:
-        vec_dir = coin_to_doc_pnt(-ray_axis)
+        # negate ray_axis component-wise (SbVec3f unary minus not supported
+        # in all pivy versions)
+        axis_val = ray_axis.getValue()
+        vec_dir = App.Vector(-axis_val[0], -axis_val[1], -axis_val[2])
     # Document objects picking, Base::Vector is needed, not SbVec3f
     info = view.getObjectInfoRay(vec_start, vec_dir)
     if (info):
@@ -453,7 +456,10 @@ def set_start_edit(transform, view):
     rot = transform.rotation.getValue()
     ray_axis = rot.multVec(SbVec3f(0, 0, 1))
     vec_start = coin_to_doc_pnt(transform.translation.getValue())
-    vec_dir = coin_to_doc_pnt(-ray_axis)
+    # negate ray_axis component-wise (SbVec3f unary minus not supported
+    # in all pivy versions)
+    axis_val = ray_axis.getValue()
+    vec_dir = App.Vector(-axis_val[0], -axis_val[1], -axis_val[2])
     # Document objects picking, Base::Vector is needed, not SbVec3f
     info = view.getObjectInfoRay(vec_start, vec_dir)
     global edit_sel_pnt

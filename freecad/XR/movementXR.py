@@ -113,7 +113,8 @@ class xrMovement:
         yaxis = pri_con_inp.lever_y
 
         z_move = SbVec3f(0, 0, yaxis)
-        step = rot_pri.multVec(-z_move * mov_speed)
+        # negate component-wise (SbVec3f unary minus not supported in all pivy versions)
+        step = rot_pri.multVec(z_move * -mov_speed)
         prim_transf_mod.translation.setValue(step)
 
         # secondary controller
