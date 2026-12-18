@@ -58,6 +58,9 @@ obj_plac_at_sel = App.Placement()
 draggable_obj_plac_at_sel = App.Placement()
 con_plac_at_sel = App.Placement()
 
+# last preselected object (doc_name, obj_name, sub_name) to avoid redundant updates
+curr_preselected = None
+
 polyline_cnt = 0
 cube_cnt = 0
 # distance in mm where a point will be snapped to the first point of the
@@ -149,6 +152,8 @@ def resize_cube(transf):
 
 def select_object(transform, view, point_coords=None):
     doc = App.ActiveDocument
+    # clear hover preselection since we're doing a real selection now
+    clear_preselection()
     rot = transform.rotation.getValue()
     ray_axis = rot.multVec(SbVec3f(0, 0, 1))
     vec_start = coin_to_doc_pnt(transform.translation.getValue())
@@ -233,10 +238,60 @@ def select_object(transform, view, point_coords=None):
 
 def clear_selection():
     Gui.Selection.clearSelection()
+    clear_preselection()
     global curr_sel, curr_obj, curr_draggable_obj
     curr_obj = None
     curr_sel = None
     curr_draggable_obj = None
+
+
+def preselect_object(transform, view, point_coords=None):
+    """Highlight the object under the controller ray (hover preselection).
+
+    Mirrors select_object() but uses Gui.Selection.setPreselection() instead of
+    addSelection(), so the object is highlighted without being selected.
+    Tracks the last preselected object to avoid redundant scenegraph updates.
+    """
+    global curr_preselected
+    doc = App.ActiveDocument
+    if not doc:
+        return
+    rot = transform.rotation.getValue()
+    ray_axis = rot.multVec(SbVec3f(0, 0, 1))
+    vec_start = coin_to_doc_pnt(transform.translation.getValue())
+    if point_coords:
+        vec_dir = coin_to_doc_pnt(point_coords) - vec_start
+    else:
+        # negate ray_axis component-wise (SbVec3f unary minus not supported
+        # in all pivy versions)
+        axis_val = ray_axis.getValue()
+        vec_dir = App.Vector(-axis_val[0], -axis_val[1], -axis_val[2])
+    info = view.getObjectInfoRay(vec_start, vec_dir)
+    if info:
+        key = (info['Document'], info['Object'],
+               info.get('SubName', info.get('Component', '')))
+        if key == curr_preselected:
+            return  # same object, no update needed
+        curr_preselected = key
+        sect_pt = info['PickedPoint']
+        obj = doc.getObject(info['Object'])
+        if obj:
+            subname = info.get('SubName', info.get('Component', ''))
+            Gui.Selection.setPreselection(
+                obj, subname,
+                sect_pt.x, sect_pt.y, sect_pt.z, 2)
+    else:
+        if curr_preselected is not None:
+            curr_preselected = None
+            Gui.Selection.clearPreselection()
+
+
+def clear_preselection():
+    """Clear the hover preselection highlight."""
+    global curr_preselected
+    if curr_preselected is not None:
+        curr_preselected = None
+        Gui.Selection.clearPreselection()
 
 
 def deselect_body():

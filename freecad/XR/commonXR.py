@@ -1949,6 +1949,14 @@ class XRwidget(QOpenGLWidget):
                 con.find_picked_coin_object(
                     self.cam_picking_root, self.pick_vp_reg, self.near_plane, self.far_plane,
                     self.pick_camera)
+                # hover preselection: highlight object under the ray (like flat mode)
+                # only when menu is hidden (selecting a new object, not editing)
+                if self.edit_menu.is_hidden() or not docInter.has_obj():
+                    docInter.preselect_object(
+                        transform, self.view, self.get_picked_doc_sbvec(con))
+            else:
+                # ray is over the menu - clear any object preselection
+                docInter.clear_preselection()
 
     # this function selects, then drags a FreeCAD model
     # press trigger to select object
@@ -2220,6 +2228,10 @@ class XRwidget(QOpenGLWidget):
         if self.update_qt_widgets():  # Qt widgets renders, secondary controller
             return
         # interaction modes, secondary (right) controller
+        if self.interact_mode != InteractMode.SELECT_MODE:
+            # hover preselection is only for selection mode; clear any leftover
+            # highlight after switching to another mode (e.g. teleport)
+            docInter.clear_preselection()
         if self.interact_mode == InteractMode.TELEPORT:
             self.check_teleport_jump()
         elif self.interact_mode == InteractMode.LINE_BUILDER:
