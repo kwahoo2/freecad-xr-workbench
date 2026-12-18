@@ -507,6 +507,12 @@ class XRwidget(QOpenGLWidget):
         self.status_label.set_location(
             SbVec3f(-0.1, 0.0, 0.0), SbRotation(0, 0, 0, 0))
         self.labels_separator.addChild(self.status_label.get_scenegraph())
+        # per-eye headlight following the HMD pose (direction updated in
+        # update_xr_views). Without it surfaces facing away from the fixed
+        # light get only ambient and the diffuse-only preselection highlight
+        # becomes invisible on them (unlike selection, highlight gets no
+        # emissive override in FreeCAD).
+        self.headlight = [SoDirectionalLight(), SoDirectionalLight()]
         for eye_index in range(2):
             self.root_scene[eye_index].ref()
             self.root_scene[eye_index].addChild(self.cgrp[eye_index])
@@ -514,6 +520,10 @@ class XRwidget(QOpenGLWidget):
             self.root_scene[eye_index].addChild(self.sgrp[eye_index])
             self.sgrp[eye_index].addChild(self.environ)
             self.sgrp[eye_index].addChild(self.light)
+            self.headlight[eye_index].direction.setValue(0, 0, -1)
+            self.headlight[eye_index].intensity.setValue(0.2)
+            self.headlight[eye_index].color.setValue(1, 1, 1)
+            self.sgrp[eye_index].addChild(self.headlight[eye_index])
             for hand in range(len(self.xr_con)):
                 self.sgrp[eye_index].addChild(
                     self.xr_con[hand].get_controller_scenegraph())
@@ -2279,6 +2289,8 @@ class XRwidget(QOpenGLWidget):
                 cam_transform.rotation.getValue())
             self.camera[eye_index].position.setValue(
                 cam_transform.translation.getValue())
+            self.headlight[eye_index].direction.setValue(
+                cam_transform.rotation.getValue().multVec(SbVec3f(0, 0, -1)))
             self.camera[eye_index].aspectRatio.setValue(
                 (pfTop - pfBottom) / (pfRight - pfLeft))
             self.camera[eye_index].nearDistance.setValue(near_plane)
