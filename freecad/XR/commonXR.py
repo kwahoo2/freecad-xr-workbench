@@ -2435,6 +2435,11 @@ class XRwidget(QOpenGLWidget):
                 self.ctx.doneCurrent()
             self.end_xr_frame()
             self.apply_frame_pacing()
+        # execute recomputes requested during interaction only now, after
+        # the frame has been submitted - recomputing inside the render tick
+        # would modify the shared scenegraph before the GUI event loop
+        # applies the view updates, breaking the frame rendered in that tick
+        docInter.run_pending_recompute()
 
     def paintGL(self):
         if (self.tpp_cam_enabled

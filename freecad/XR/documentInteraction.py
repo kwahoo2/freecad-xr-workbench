@@ -340,6 +340,26 @@ def drag_object(transform):
 # finds normal of the face in the selection point
 
 
+def sub_in_shape(obj, sub):
+    """True when the subelement name (eg. 'Face3') exists in obj's Shape.
+
+    Used to validate a profile subelement after find_add_body() possibly
+    replaced curr_obj - eg. a Draft face converted to a sketch has no faces
+    in its Shape, so the profile must fall back to the whole object.
+    """
+    if not sub:
+        return True
+    if not hasattr(obj, 'Shape') or obj.Shape.isNull():
+        return False
+    shape = obj.Shape
+    for prefix, attr in (('Face', 'Faces'), ('Edge', 'Edges'),
+                         ('Wire', 'Wires'), ('Vertex', 'Vertexes'),
+                         ('Shell', 'Shells'), ('Solid', 'Solids')):
+        if sub.startswith(prefix) and sub[len(prefix):].isdigit():
+            return int(sub[len(prefix):]) <= len(getattr(shape, attr))
+    return False
+
+
 def find_normal_sel():
     selection = Gui.Selection.getSelectionEx()
     if not selection:
@@ -417,6 +437,32 @@ def doc_to_coin_rot(drot):
 
 def recompute():
     App.ActiveDocument.recompute()
+
+
+_recompute_pending = False
+
+
+def request_recompute():
+    """Defer a recompute until after the current frame has been submitted.
+
+    Recomputing inside the render tick modifies the shared Coin scenegraph
+    before the GUI event loop has applied the view provider updates, which
+    makes the frame rendered in that same tick come out broken (uniform
+    color covering the whole view - visible as flicker during pad/pocket
+    resize). commonXR executes pending requests after frame submission via
+    run_pending_recompute(), so every rendered frame sees a consistent
+    scenegraph.
+    """
+    global _recompute_pending
+    _recompute_pending = True
+
+
+def run_pending_recompute():
+    """Execute a recompute requested with request_recompute(), if any."""
+    global _recompute_pending
+    if _recompute_pending:
+        _recompute_pending = False
+        recompute()
 
 
 # this method adjusts points that are very close to be coplanar to be coplanar
@@ -519,13 +565,15 @@ def update_edit_transf(transform):
             curr_feature_obj.Reversed = False
         else:
             curr_feature_obj.Reversed = True
-        # throttle recomputes during the drag (max ~20/s); the final state
-        # is always recomputed in set_finish_edit()
+        # throttle recompute requests during the drag (max ~20/s); the
+        # request is executed after the frame is submitted (see
+        # request_recompute) and the final state is recomputed in
+        # set_finish_edit()
         global _last_recompute_ts
         now = time.monotonic()
         if now - _last_recompute_ts >= 0.05:
             _last_recompute_ts = now
-            recompute()
+            request_recompute()
 
     return s_pnt
 
@@ -565,17 +613,24 @@ def set_start_edit(transform, view):
         return
     initial_edit_plac = coin_to_doc_placement(transform)
     curr_feature_obj = None
+    # use the selected subelement (eg. a face) as the profile when one is
+    # selected - a whole-object profile only works for sketches/2D objects,
+    # while solids (eg. a cube-builder Box or a Body BaseFeature) must be
+    # padded/pocketed from the selected face
     sub_objs = ['',]
-    if (curr_obj.TypeId == 'PartDesign::Pad'
-            or curr_obj.TypeId == 'PartDesign::Pocket'):
-        subs = selection[0].SubElementNames
-        if len(subs):
-            sub_objs = [subs[0],]
+    subs = selection[0].SubElementNames
+    if len(subs):
+        sub_objs = [subs[0],]
     if edit_mode == EditMode.PAD:
         body = find_add_body()
         if not curr_obj:  # asking again, since adding obj to the Body might fail
             print(f"Pad failed, no object added to {body.Label}")
             return
+        if sub_objs[0] and not sub_in_shape(curr_obj, sub_objs[0]):
+            # find_add_body may have replaced curr_obj (eg. a Draft face
+            # converted to a sketch, which has no faces in its Shape) -
+            # fall back to the whole object as the profile
+            sub_objs = ['',]
         curr_feature_obj = body.newObject('PartDesign::Pad', 'Pad')
         curr_feature_obj.Profile = (curr_obj, sub_objs)
         curr_obj.ViewObject.Visibility = False
@@ -592,6 +647,8 @@ def set_start_edit(transform, view):
         if not curr_obj:
             print("Pocket failed, no object selected")
             return
+        if sub_objs[0] and not sub_in_shape(curr_obj, sub_objs[0]):
+            sub_objs = ['',]
         curr_feature_obj = body.newObject('PartDesign::Pocket', 'Pocket')
         curr_feature_obj.Profile = (curr_obj, sub_objs)
         curr_obj.ViewObject.Visibility = False
@@ -609,7 +666,7 @@ def set_finish_edit():
         if (edit_mode == EditMode.PAD
                 or edit_mode == EditMode.POCKET):
             edit_sel_pnt = None
-            recompute()
+            request_recompute()
         edit_started = False
         edit_mode = EditMode.NONE
         curr_obj = None
@@ -735,8 +792,25 @@ def add_obj_to_body(obj, body):
             obj.Placement = body.getGlobalPlacement().inverse() * obj.Placement
         except Exception:  # some objects, like Part objs cannot be added directly
             obj.adjustRelativeLinks(body)
+            group_before = list(body.Group)
             body.ViewObject.dropObject(obj, None, '', [])
-            clear_selection()
+            # dropObject converts a solid (eg. a cube-builder Box) into a
+            # BaseFeature wrapper inside the body - continue editing with
+            # the wrapper instead of aborting
+            new_objs = [o for o in body.Group if o not in group_before]
+            if new_objs:
+                curr_obj = new_objs[0]
+                sel = Gui.Selection.getSelectionEx()
+                if sel and sel[0].SubElementNames:
+                    sub = sel[0].SubElementNames[0]
+                    pts = sel[0].PickedPoints
+                    p = pts[0] if pts else App.Vector(0, 0, 0)
+                    Gui.Selection.clearSelection()
+                    Gui.Selection.addSelection(
+                        App.ActiveDocument.Name, curr_obj.Name, sub,
+                        p.x, p.y, p.z)
+            else:
+                clear_selection()
 
 # subtractive features require some solid to subtract from
 
