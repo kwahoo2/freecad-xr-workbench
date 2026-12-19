@@ -2149,6 +2149,7 @@ class XRwidget(QOpenGLWidget):
             return
         name = widget.name
         if (name == "close_button"):
+            docInter.cancel_edit_mode()
             self.edit_menu.hide_menu()
             self.edit_menu.close_button.select(False)
         elif (name == "del_obj_button"):

@@ -35,6 +35,7 @@ except ImportError:
 
 from enum import Enum
 import math
+import time
 from pivy.coin import SbVec3f, SbRotation
 
 
@@ -239,6 +240,7 @@ def select_object(transform, view, point_coords=None):
 def clear_selection():
     Gui.Selection.clearSelection()
     clear_preselection()
+    cancel_edit_mode()
     global curr_sel, curr_obj, curr_draggable_obj
     curr_obj = None
     curr_sel = None
@@ -340,16 +342,27 @@ def drag_object(transform):
 
 def find_normal_sel():
     selection = Gui.Selection.getSelectionEx()
+    if not selection:
+        return None
     obj = selection[0].Object
+    if obj is None:
+        return None
     subs = selection[0].SubElementNames
     if not len(subs):
         return None
     sub = subs[0]
-    if sub.startswith('Face'):
-        face_index = int(sub.split('Face')[1])
+    if sub.startswith('Face') and sub[4:].isdigit():
+        face_index = int(sub[4:])
         # FreeCAD face index starts at 1
+        if face_index > len(obj.Shape.Faces):
+            return None
         face = obj.Shape.Faces[face_index - 1]
-        u, v = face.Surface.parameter(sel_pnt)
+        # point picked at edit start, not the (possibly stale) selection
+        # point - matters for curved faces; guards against None as well
+        point = edit_sel_pnt if edit_sel_pnt is not None else sel_pnt
+        if point is None:
+            return None
+        u, v = face.Surface.parameter(point)
         normal = face.normalAt(u, v)
         return normal
     else:
@@ -447,6 +460,7 @@ curr_feature_obj = None
 edit_sel_pnt = None
 edit_started = False
 length = 0
+_last_recompute_ts = 0.0
 
 
 def get_active_body():
@@ -489,9 +503,13 @@ def update_edit_transf(transform):
     if (edit_mode == EditMode.PAD
             or edit_mode == EditMode.POCKET):
         curr_feature_obj.UseCustomVector = True
-        # otherwise custom vector would produce wrong length in reality
-        # this will not be necessary if the placement of the face is aligned with its vertices
-        curr_feature_obj.AlongSketchNormal = True
+        # Length is the distance dragged along Direction (the face normal).
+        # AlongSketchNormal must stay False: with True the engine rescales
+        # Length by 1/|Direction . sketchNormal| (FeatureExtrude.cpp), which
+        # distorts the length or fails with "direction is orthogonal to
+        # sketch's normal vector" when the profile normal differs from the
+        # selected face normal.
+        curr_feature_obj.AlongSketchNormal = False
         abs_length = abs(length)
         if abs_length < 0.1:  # avoid 0 length feature at the start of dragging
             abs_length = 0.1
@@ -501,7 +519,13 @@ def update_edit_transf(transform):
             curr_feature_obj.Reversed = False
         else:
             curr_feature_obj.Reversed = True
-        recompute()
+        # throttle recomputes during the drag (max ~20/s); the final state
+        # is always recomputed in set_finish_edit()
+        global _last_recompute_ts
+        now = time.monotonic()
+        if now - _last_recompute_ts >= 0.05:
+            _last_recompute_ts = now
+            recompute()
 
     return s_pnt
 
@@ -517,20 +541,29 @@ def set_start_edit(transform, view):
     vec_dir = App.Vector(-axis_val[0], -axis_val[1], -axis_val[2])
     # Document objects picking, Base::Vector is needed, not SbVec3f
     info = view.getObjectInfoRay(vec_start, vec_dir)
+    global initial_edit_plac
+    global curr_feature_obj, curr_obj
     global edit_sel_pnt
+    global length
+    selection = Gui.Selection.getSelectionEx()
+    if not selection:
+        print("Pad/Pocket failed, no object selected")
+        return
+    curr_obj = selection[0].Object
+    if not curr_obj:
+        print("Pad/Pocket failed, no object selected")
+        return
     edit_sel_pnt = None
+    length = 0
     if (info):
+        # the ray must hit the profile object, otherwise the drag point
+        # would not lie on the profile plane
+        if info['Object'] != curr_obj.Name:
+            return
         edit_sel_pnt = info['PickedPoint']
     else:
         return
-    global initial_edit_plac
     initial_edit_plac = coin_to_doc_placement(transform)
-    global curr_feature_obj, curr_obj
-    selection = Gui.Selection.getSelectionEx()
-    curr_obj = selection[0].Object
-    if not curr_obj:
-        print("Pad failed, no object selected")
-        return
     curr_feature_obj = None
     sub_objs = ['',]
     if (curr_obj.TypeId == 'PartDesign::Pad'
@@ -550,13 +583,15 @@ def set_start_edit(transform, view):
     elif edit_mode == EditMode.POCKET:
         # subtractive feature cannot be first, so don't allow Body creation
         body = find_add_body(allow_creation=False)
+        if body is None:
+            print("Pocket failed, no active Body")
+            return
         if not is_body_solid(body):
-            print(f"Pocker failed, {body.Label} is not solid")
+            print(f"Pocket failed, {body.Label} is not solid")
             return
         if not curr_obj:
             print("Pocket failed, no object selected")
             return
-        add_obj_to_body
         curr_feature_obj = body.newObject('PartDesign::Pocket', 'Pocket')
         curr_feature_obj.Profile = (curr_obj, sub_objs)
         curr_obj.ViewObject.Visibility = False
@@ -568,6 +603,8 @@ def set_start_edit(transform, view):
 def set_finish_edit():
     global edit_started
     global edit_mode
+    global edit_sel_pnt
+    global curr_feature_obj, curr_obj
     if edit_started:
         if (edit_mode == EditMode.PAD
                 or edit_mode == EditMode.POCKET):
@@ -575,9 +612,14 @@ def set_finish_edit():
             recompute()
         edit_started = False
         edit_mode = EditMode.NONE
-        global curr_feature_obj, curr_obj
         curr_obj = None
         curr_feature_obj = None
+
+
+def cancel_edit_mode():
+    """Disarm a pending Pad/Pocket mode that was never started."""
+    global edit_mode
+    edit_mode = EditMode.NONE
 
 
 def create_pad():
@@ -618,21 +660,19 @@ def delete_sel_obj():
 
 
 def find_add_body(allow_creation=True):
-    if curr_obj:
-        obj = curr_obj
-        doc = App.ActiveDocument
-    else:
+    if not curr_obj:
         return None
+    obj = curr_obj
+    # check if object has a body parent already (use it then)
+    parent_group = obj.getParentGeoFeatureGroup()
+    if parent_group and parent_group.TypeId == 'PartDesign::Body':
+        return parent_group
     body = get_active_body()
     # create a body if not exists and make it active
     if not body:
         if not allow_creation:
             return None
         body = create_body()
-    # check if object has a body parent already (do nothing then)
-    parent_group = obj.getParentGeoFeatureGroup()
-    if parent_group and parent_group.TypeId == 'PartDesign::Body':
-        return body
     add_obj_to_body(obj, body)
     body.ViewObject.Visibility = True
     return body
@@ -650,11 +690,11 @@ def add_obj_to_body(obj, body):
         recompute()  # needed for update visibility of added sketch
     else:
         try:
-            body.addObject(curr_obj)
-            curr_obj.Placement = body.getGlobalPlacement().inverse() * curr_obj.Placement
-        except Exception as e:  # some objects, like Part objs cannot be added directly
-            curr_obj.adjustRelativeLinks(body)
-            body.ViewObject.dropObject(curr_obj, None, '', [])
+            body.addObject(obj)
+            obj.Placement = body.getGlobalPlacement().inverse() * obj.Placement
+        except Exception:  # some objects, like Part objs cannot be added directly
+            obj.adjustRelativeLinks(body)
+            body.ViewObject.dropObject(obj, None, '', [])
             clear_selection()
 
 # subtractive features require some solid to subtract from
