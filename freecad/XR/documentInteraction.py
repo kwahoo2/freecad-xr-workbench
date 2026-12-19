@@ -622,6 +622,47 @@ def cancel_edit_mode():
     edit_mode = EditMode.NONE
 
 
+def _sel_profile():
+    """Return (object, subelement) of the current selection or (None, '')."""
+    selection = Gui.Selection.getSelectionEx()
+    if not selection:
+        return None, ''
+    sel = selection[0]
+    if sel.Object is None:
+        return None, ''
+    subs = sel.SubElementNames
+    return sel.Object, (subs[0] if subs else '')
+
+
+def can_pad():
+    """True when the current selection can serve as a Pad profile."""
+    obj, sub = _sel_profile()
+    if obj is None:
+        return False
+    if sub:
+        # a face can be padded directly
+        return sub.startswith('Face') and sub[4:].isdigit()
+    # whole object: only 2D profiles (sketches, wires, standalone faces)
+    if not hasattr(obj, 'Shape') or obj.Shape.isNull():
+        return False
+    return len(obj.Shape.Solids) == 0
+
+
+def can_pocket():
+    """True when the current selection can serve as a Pocket profile.
+
+    A subtractive feature additionally needs an existing solid to subtract
+    from: the profile's own Body or the active one.
+    """
+    if not can_pad():
+        return False
+    obj, sub = _sel_profile()
+    parent_group = obj.getParentGeoFeatureGroup()
+    if parent_group and parent_group.TypeId == 'PartDesign::Body':
+        return is_body_solid(parent_group)
+    return is_body_solid(get_active_body())
+
+
 def create_pad():
     global edit_mode
     edit_mode = EditMode.PAD

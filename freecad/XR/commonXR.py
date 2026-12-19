@@ -1915,6 +1915,8 @@ class XRwidget(QOpenGLWidget):
                     rot = con.get_global_transf().rotation
                     self.status_label.set_text(docInter.get_selection_label())
                     self.edit_menu.update_location(pos, rot)
+                    self.edit_menu.update_feature_buttons(
+                        docInter.can_pad(), docInter.can_pocket())
                     self.edit_menu.show_menu()
         else:
             if (con.get_buttons_states().grab_ev ==
@@ -2171,6 +2173,9 @@ class XRwidget(QOpenGLWidget):
             docInter.deselect_body()
             self.edit_menu.deselect_body_button.select(False)
         self.status_label.set_text(docInter.get_selection_label())
+        # selection may have changed (eg. object deleted), refresh Pad/Pocket
+        self.edit_menu.update_feature_buttons(
+            docInter.can_pad(), docInter.can_pocket())
 
     def update_qt_widgets(self):
         # Qt widgets rendering and click simulation

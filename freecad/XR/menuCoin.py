@@ -38,23 +38,28 @@ class buttonWidget:
         self.name = name
         self.radio_group = radio_group
         self.button_sep = SoSeparator()
+        # per-button visibility switch: a hidden button is neither drawn
+        # nor pickable
+        self.vis_switch = SoSwitch()
+        self.vis_switch.whichChild = SO_SWITCH_ALL
+        self.button_sep.addChild(self.vis_switch)
         # location relative to hand
         self.relativ_loc = SoTransform()
-        self.button_sep.addChild(self.relativ_loc)
+        self.vis_switch.addChild(self.relativ_loc)
         self.button_color = SoBaseColor()
         self.button_color.rgb = color_notsel
-        self.button_sep.addChild(self.button_color)
+        self.vis_switch.addChild(self.button_color)
         self.button_shape = SoCube()
         self.button_shape.width.setValue(width)
         self.button_shape.height.setValue(0.035)
         self.button_shape.depth.setValue(0.01)
-        self.button_sep.addChild(self.button_shape)
+        self.vis_switch.addChild(self.button_shape)
 
         # everything after this will be not pickable
         # useful for excluding the button label from picking
         unpickable = SoPickStyle()
         unpickable.style = SoPickStyle.UNPICKABLE
-        self.button_sep.addChild(unpickable)
+        self.vis_switch.addChild(unpickable)
         text_rel_pos = SoTranslation()
         text_rel_pos.translation.setValue(SbVec3f(-0.4 * width, -0.007, 0.01))
         label = SoText3()
@@ -62,11 +67,11 @@ class buttonWidget:
         text_scale.scaleFactor.setValue(SbVec3f(0.002, 0.002, 0.002))
         text_color = SoBaseColor()
         text_color.rgb = SbColor(1, 1, 1)
-        self.button_sep.addChild(text_color)
+        self.vis_switch.addChild(text_color)
         label.string = text
-        self.button_sep.addChild(text_rel_pos)
-        self.button_sep.addChild(text_scale)
-        self.button_sep.addChild(label)
+        self.vis_switch.addChild(text_rel_pos)
+        self.vis_switch.addChild(text_scale)
+        self.vis_switch.addChild(label)
 
     def set_location(self, pos, rot):
         self.relativ_loc.translation = pos
@@ -77,6 +82,13 @@ class buttonWidget:
             self.button_color.rgb = color_select
         else:
             self.button_color.rgb = color_notsel
+
+    def set_visible(self, visible):
+        if visible:
+            self.vis_switch.whichChild = SO_SWITCH_ALL
+        else:
+            self.vis_switch.whichChild = SO_SWITCH_NONE
+            self.select(False)
 
     def get_scenegraph(self):
         return self.button_sep
@@ -452,3 +464,8 @@ class editCoinMenu(coinMenu):
 
         for w in self.widget_list:
             self.menu_node.addChild(w.get_scenegraph())
+
+    def update_feature_buttons(self, can_pad, can_pocket):
+        """Show Pad/Pocket only when the selection suits them."""
+        self.pad_button.set_visible(can_pad)
+        self.pocket_button.set_visible(can_pocket)
