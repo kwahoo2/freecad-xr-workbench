@@ -286,6 +286,7 @@ class XRwidget(QOpenGLWidget):
         self.projection_layer = xr.CompositionLayerProjection(
             views=self.projection_layer_views)
         self.swapchain_create_info = xr.SwapchainCreateInfo()
+        self.swapchain_formats = []  # filled in prepare_xr_session
         # one swapchain per eye: SteamVR on Linux shares one eye-sized texture per view, so the
         # right half of a side-by-side swapchain never reaches the compositor (right eye black)
         self.swapchains = [None, None]
@@ -789,7 +790,6 @@ class XRwidget(QOpenGLWidget):
             raise result
 
     def check_xr_blend_modes(self):
-        self.ar_mode = pref.preferences().GetBool("AR_Mode", False)
         blend_modes =  xr.enumerate_environment_blend_modes(self.instance, self.system_id, xr.ViewConfigurationType.PRIMARY_STEREO)
         blend_mode_names = {
             xr.EnvironmentBlendMode.OPAQUE: "OPAQUE (1)",
@@ -798,16 +798,37 @@ class XRwidget(QOpenGLWidget):
         }
         blend_mode_list = [blend_mode_names.get(mode, f"UNKNOWN({mode})") for mode in blend_modes]
         print ("Available blend modes: ", blend_mode_list)
-        if (xr.EnvironmentBlendMode.ALPHA_BLEND in blend_modes):
-            if self.ar_mode:
-                self.blend_mode = xr.EnvironmentBlendMode.ALPHA_BLEND
-                print ("Using ALPHA_BLEND (3)")
-        elif (xr.EnvironmentBlendMode.ADDITIVE in blend_modes):
-            if self.ar_mode:
-                self.blend_mode = xr.EnvironmentBlendMode.ADDITIVE
-                print ("Using ADDITIVE (2)")
-        elif self.ar_mode:
-            print ("AR Mode cannot be enabled, no suitable blending mode found!")
+        has_alpha = xr.EnvironmentBlendMode.ALPHA_BLEND in blend_modes
+        has_additive = xr.EnvironmentBlendMode.ADDITIVE in blend_modes
+        has_opaque = xr.EnvironmentBlendMode.OPAQUE in blend_modes
+        # tri-state AR_Mode preference: -1/unset = auto (AR enabled only when
+        # the runtime offers an AR blend mode), 0 = off, 1 = force on (warns
+        # and falls back to VR when the runtime cannot do AR)
+        ar_pref = pref.preferences().GetInt("AR_Mode", -1)
+        want_ar = (has_alpha or has_additive) if ar_pref < 0 else (ar_pref > 0)
+        # spec: the mode submitted in XrFrameEndInfo must be one of the
+        # enumerated values - fall back within the list, not to a hardcoded
+        # mode
+        if has_opaque:
+            self.blend_mode = xr.EnvironmentBlendMode.OPAQUE
+        elif blend_modes:
+            self.blend_mode = blend_modes[0]
+        else:
+            self.blend_mode = xr.EnvironmentBlendMode.OPAQUE
+        self.ar_mode = False
+        if want_ar and has_alpha:
+            self.blend_mode = xr.EnvironmentBlendMode.ALPHA_BLEND
+            self.ar_mode = True
+            print ("Using ALPHA_BLEND (3) - AR passthrough")
+        elif want_ar and has_additive:
+            self.blend_mode = xr.EnvironmentBlendMode.ADDITIVE
+            self.ar_mode = True
+            print ("Using ADDITIVE (2) - AR passthrough")
+        elif want_ar:
+            print ("AR Mode requested but the runtime offers no AR blend mode"
+                   " (alpha blend / additive) - falling back to VR")
+        else:
+            print ("Using ", blend_mode_names.get(self.blend_mode, self.blend_mode), "- VR")
 
     def initializeGL(self):
         self.gl_fc = QOpenGLFunctions_4_5_Compatibility()
@@ -1049,6 +1070,7 @@ class XRwidget(QOpenGLWidget):
         self.projection_layer.space = xr.create_reference_space(
             self.session, rsci)
         swapchain_formats = xr.enumerate_swapchain_formats(self.session)
+        self.swapchain_formats = swapchain_formats
         for scf in swapchain_formats:
             self.logger.debug(
                 f"Session supports swapchain format {stringForFormat[scf]}")
@@ -1057,7 +1079,24 @@ class XRwidget(QOpenGLWidget):
     def prepare_xr_swapchain(self):
         self.ctx.makeCurrent(self.offs_surface)
         self.swapchain_create_info.usage_flags = xr.SWAPCHAIN_USAGE_TRANSFER_DST_BIT
-        self.swapchain_create_info.format = GL.GL_SRGB8_ALPHA8
+        # spec: the format must be one of the values returned by
+        # xrEnumerateSwapchainFormats. GL_SRGB8_ALPHA8 (sRGB + alpha) stays
+        # the preference - it is what the rendering assumes and carries the
+        # alpha channel AR alpha blending needs. When the runtime does not
+        # offer it, AR sessions fall back to another alpha-capable format,
+        # otherwise the first enumerated one is used.
+        formats = self.swapchain_formats
+        swapchain_format = GL.GL_SRGB8_ALPHA8
+        if formats and swapchain_format not in formats:
+            swapchain_format = formats[0]
+            if self.ar_mode:
+                for candidate in (GL.GL_RGBA8, GL.GL_RGBA16F, GL.GL_RGB10_A2):
+                    if candidate in formats:
+                        swapchain_format = candidate
+                        break
+        self.swapchain_create_info.format = swapchain_format
+        print("Using swapchain format",
+              stringForFormat.get(swapchain_format, hex(swapchain_format)))
         self.swapchain_create_info.sample_count = 1
         self.swapchain_create_info.array_size = 1
         self.swapchain_create_info.face_count = 1
@@ -1075,6 +1114,15 @@ class XRwidget(QOpenGLWidget):
         self.ctx.doneCurrent()
 
     def prepare_xr_composition_layers(self):
+        # spec: without XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
+        # the runtime ignores the layer's alpha channel and treats the layer
+        # as opaque - alpha-blend passthrough would not show the camera
+        # image. Additive blend ignores alpha by definition, so the flag is
+        # only needed for alpha blend.
+        if (self.ar_mode
+                and self.blend_mode == xr.EnvironmentBlendMode.ALPHA_BLEND):
+            self.projection_layer.layer_flags = \
+                xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
         self.projection_layer.view_count = 2
         self.projection_layer.views = self.projection_layer_views
         for eye_index in range(2):

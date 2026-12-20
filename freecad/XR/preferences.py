@@ -24,6 +24,17 @@
 import FreeCAD
 import FreeCADGui
 
+try:
+    from PySide6.QtCore import Qt
+    _QT_CHECKED = Qt.CheckState.Checked
+    _QT_UNCHECKED = Qt.CheckState.Unchecked
+    _QT_PARTIAL = Qt.CheckState.PartiallyChecked
+except ImportError:
+    from PySide2.QtCore import Qt
+    _QT_CHECKED = Qt.Checked
+    _QT_UNCHECKED = Qt.Unchecked
+    _QT_PARTIAL = Qt.PartiallyChecked
+
 translate = FreeCAD.Qt.translate
 
 # flag for rendering loop that it should read preferences
@@ -44,6 +55,8 @@ class VRPreferencesPage:
     def __init__(self, parent=None):
         self.form = FreeCADGui.PySideUic.loadUi(
             ":preferences/XRPreferences.ui")
+        # tri-state AR mode checkbox (see saveSettings/loadSettings)
+        self.form.startARmodeCheckBox.setTristate(True)
 
     def saveSettings(self):
         pref = preferences()
@@ -73,7 +86,11 @@ class VRPreferencesPage:
         pref.SetFloat("TPPCamAspectW", self.form.aspectWSpinBox.value())
         pref.SetFloat("TPPCamAspectH", self.form.aspectHSpinBox.value())
         pref.SetFloat("TPPCamVFov", self.form.vertFovSpinBox.value())
-        pref.SetBool("AR_Mode", self.form.startARmodeCheckBox.isChecked())
+        # tri-state AR mode preference: 0 = off, -1 = auto (AR enabled only
+        # when the runtime offers an AR blend mode), 1 = force on
+        ar_state = self.form.startARmodeCheckBox.checkState()
+        pref.SetInt("AR_Mode", {_QT_UNCHECKED: 0, _QT_PARTIAL: -1,
+                                _QT_CHECKED: 1}[ar_state])
         global pref_updated
         pref_updated = True
 
@@ -114,5 +131,13 @@ class VRPreferencesPage:
             self.form.movFreeRadioButton.setChecked(True)
         self.form.lockFloorCheckBox.setChecked(
             pref.GetBool("LockToFloor", False))
-        self.form.startARmodeCheckBox.setChecked(
-            pref.GetBool("AR_Mode", False))
+        # tri-state AR mode preference (see saveSettings); values stored by
+        # older versions as bool read back as 0/1
+        ar_cb = self.form.startARmodeCheckBox
+        ar_cb.setToolTip(
+            "AR passthrough mode: unchecked = off, partially checked = auto "
+            "(on only when the runtime offers an AR blend mode), "
+            "checked = force on")
+        ar_mode = pref.GetInt("AR_Mode", -1)
+        ar_cb.setCheckState({0: _QT_UNCHECKED, -1: _QT_PARTIAL,
+                             1: _QT_CHECKED}.get(ar_mode, _QT_PARTIAL))
